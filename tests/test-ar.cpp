@@ -88,7 +88,7 @@ int main(int argc, char ** argv) {
     const char * device_name = argv[2];
     constexpr int n_ctx = 16;
     constexpr int n_threads = 4;
-    constexpr double max_nmse = 2e-3;
+    const double max_nmse = argc > 3 ? std::atof(argv[3]) : 2e-3;
 
     using model_ptr = std::unique_ptr<diffuse_model, decltype(&diffuse_model_free)>;
     using context_ptr = std::unique_ptr<diffuse_context, decltype(&diffuse_context_free)>;
