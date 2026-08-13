@@ -60,17 +60,49 @@ static int top_token(const float * logits, int n_vocab) {
 }
 
 int main(int argc, char ** argv) {
+    {
+        diffuse_step_cache policy_cache;
+        constexpr int n_policy_tokens = 6;
+        const int32_t policy_tokens[n_policy_tokens] = {1, 1, 1, 1, 1, 1};
+        policy_cache.init(n_policy_tokens, 2, 1, 1, 1);
+        policy_cache.update_seq(policy_tokens, n_policy_tokens);
+
+        std::vector<bool> is_masked = {false, false, false, true, false, true};
+        std::vector<int> cached_positions;
+        std::vector<int> active_positions;
+        std::vector<int> active_to_orig;
+
+        policy_cache.compute_active_set(
+                policy_tokens, is_masked, n_policy_tokens, 1, 0, false,
+                cached_positions, active_positions, active_to_orig);
+        ASSERT(active_positions == std::vector<int>({3, 5}),
+               "unshifted cache should keep masked positions active");
+
+        policy_cache.compute_active_set(
+                policy_tokens, is_masked, n_policy_tokens, 1, 0, true,
+                cached_positions, active_positions, active_to_orig);
+        ASSERT(active_positions == std::vector<int>({2, 3, 4, 5}),
+               "shifted cache should also keep masked-position logit sources active");
+        ASSERT(cached_positions == std::vector<int>({0, 1}),
+               "shifted cache should retain unrelated stable positions");
+    }
+
     if (argc < 3) {
-        fprintf(stderr, "SKIP: cache comparison requires MODEL DEVICE\n");
+        fprintf(stderr, "PASS: cache active-set policy\n");
+        fprintf(stderr, "SKIP: backend comparison requires MODEL DEVICE\n");
         return 0;
     }
 
     const char * model_path = argv[1];
     const char * device_name = argv[2];
-    const double max_active_logits_nmse = argc > 3 ? std::atof(argv[3]) : 2e-3;
-    constexpr int n_total = 8;
-    constexpr int n_prompt = 4;
+    const double max_logits_nmse = argc > 3 ? std::atof(argv[3]) : 2e-3;
+    const int n_total = argc > 4 ? std::atoi(argv[4]) : 8;
+    const int n_active = argc > 5 ? std::atoi(argv[5]) : n_total / 2;
+    const int n_prompt = n_total - n_active;
     constexpr int n_threads = 4;
+    ASSERT(n_total >= 8, "cache comparison needs at least eight total positions");
+    ASSERT(n_active > 0 && n_active < n_total,
+           "active positions must be between zero and the total position count");
 
     using model_ptr = std::unique_ptr<diffuse_model, decltype(&diffuse_model_free)>;
     using context_ptr = std::unique_ptr<diffuse_context, decltype(&diffuse_context_free)>;
@@ -114,7 +146,8 @@ int main(int argc, char ** argv) {
     if (full_cache_nmse > 2e-3) {
         print_cache_diagnostics(cpu_cache, device_cache);
     }
-    ASSERT(full_logits_nmse <= 2e-3, "full cached logits should match CPU");
+    ASSERT(full_logits_nmse <= max_logits_nmse,
+           "full cached logits should match CPU");
     ASSERT(full_cache_nmse <= 2e-3, "full cached K/V should match CPU");
 
     // Isolate active-set graph accuracy from error accumulated while creating
@@ -125,10 +158,18 @@ int main(int argc, char ** argv) {
     cpu_cache.update_seq(tokens.data(), n_total);
     device_cache.update_seq(tokens.data(), n_total);
 
-    const std::vector<int> cached_positions = {0, 1, 2, 3};
-    const std::vector<int> active_positions = {4, 5, 6, 7};
-    const std::vector<int32_t> active_tokens = {2, 3, 4, 5};
-    const std::vector<int32_t> active_pos_indices = {4, 5, 6, 7};
+    std::vector<int> cached_positions(n_prompt);
+    std::vector<int> active_positions(n_active);
+    std::vector<int32_t> active_tokens(n_active);
+    std::vector<int32_t> active_pos_indices(n_active);
+    for (int i = 0; i < n_prompt; ++i) {
+        cached_positions[i] = i;
+    }
+    for (int i = 0; i < n_active; ++i) {
+        active_positions[i] = n_prompt + i;
+        active_tokens[i] = 2 + i % 4;
+        active_pos_indices[i] = n_prompt + i;
+    }
     cpu_logits.resize((size_t)active_tokens.size() * hp.n_vocab);
     device_logits.resize(cpu_logits.size());
 
@@ -150,12 +191,22 @@ int main(int argc, char ** argv) {
     const double active_cache_nmse = cache_nmse(cpu_cache, device_cache);
     fprintf(stderr, "%s active-set cached forward: logits NMSE=%.6g, K/V NMSE=%.6g\n",
             device_name, active_logits_nmse, active_cache_nmse);
+    int top_token_mismatches = 0;
     for (size_t i = 0; i < active_tokens.size(); ++i) {
+        const int cpu_top = top_token(
+                cpu_logits.data() + i * hp.n_vocab, (int)hp.n_vocab);
+        const int device_top = top_token(
+                device_logits.data() + i * hp.n_vocab, (int)hp.n_vocab);
+        top_token_mismatches += cpu_top != device_top;
+        if (i >= 4) {
+            continue;
+        }
         fprintf(stderr, "  active[%zu] top token: CPU=%d device=%d\n", i,
-                top_token(cpu_logits.data() + i * hp.n_vocab, (int)hp.n_vocab),
-                top_token(device_logits.data() + i * hp.n_vocab, (int)hp.n_vocab));
+                cpu_top, device_top);
     }
-    ASSERT(active_logits_nmse <= max_active_logits_nmse,
+    fprintf(stderr, "  top-token mismatches: %d/%d\n",
+            top_token_mismatches, n_active);
+    ASSERT(active_logits_nmse <= max_logits_nmse,
            "active-set cached logits should match CPU");
     ASSERT(active_cache_nmse <= 2e-3, "active-set cached K/V should match CPU");
 
