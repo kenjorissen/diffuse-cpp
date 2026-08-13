@@ -17,6 +17,7 @@ add_subdirectory(ggml)
 
 # ── Core library (diffusion + autoregressive) ─────────────────
 add_library(diffuse
+    src/diffuse-backend.cpp
     src/diffuse-model.cpp
     src/diffuse-graph.cpp
     src/diffuse-sampler.cpp
@@ -53,6 +54,10 @@ endif()
 # ── Tests ───────────────────────────────────────────────────────
 if(DIFFUSE_BUILD_TESTS)
     enable_testing()
+    add_executable(test-backend tests/test-backend.cpp)
+    target_link_libraries(test-backend PRIVATE diffuse)
+    add_test(NAME test-backend COMMAND test-backend)
+
     add_executable(test-forward tests/test-forward.cpp)
     target_link_libraries(test-forward PRIVATE diffuse)
     add_test(NAME test-forward COMMAND test-forward)
