@@ -58,6 +58,14 @@ if(DIFFUSE_BUILD_TESTS)
     target_link_libraries(test-backend PRIVATE diffuse)
     add_test(NAME test-backend COMMAND test-backend)
 
+    add_executable(test-cache tests/test-cache.cpp)
+    target_link_libraries(test-cache PRIVATE diffuse)
+    add_test(NAME test-cache COMMAND test-cache)
+
+    add_executable(test-ar tests/test-ar.cpp)
+    target_link_libraries(test-ar PRIVATE diffuse)
+    add_test(NAME test-ar COMMAND test-ar)
+
     add_executable(test-forward tests/test-forward.cpp)
     target_link_libraries(test-forward PRIVATE diffuse)
     add_test(NAME test-forward COMMAND test-forward)

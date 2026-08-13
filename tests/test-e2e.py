@@ -28,6 +28,10 @@ def parse_args():
     parser.add_argument("--build-dir", default="build")
     parser.add_argument("--device")
     parser.add_argument("--keep-gguf")
+    parser.add_argument(
+        "--quantize", choices=("q4_k_m", "q6_k"),
+        help="quantize the generated F32 model before testing",
+    )
     return parser.parse_args()
 
 
@@ -84,13 +88,13 @@ def main():
         save_file(tensors, os.path.join(model_dir, "model.safetensors"))
 
         # Convert to GGUF
-        gguf_path = os.path.join(tmpdir, "tiny.gguf")
+        f32_gguf_path = os.path.join(tmpdir, "tiny-f32.gguf")
         converter = os.path.join(project_dir, "tools", "convert-llada.py")
 
         result = subprocess.run([
             sys.executable, converter,
             "--input", model_dir,
-            "--output", gguf_path,
+            "--output", f32_gguf_path,
         ], capture_output=True, text=True)
 
         if result.returncode != 0:
@@ -99,6 +103,22 @@ def main():
             sys.exit(1)
 
         print("Converter OK")
+
+        gguf_path = f32_gguf_path
+        if args.quantize:
+            quantizer = os.path.join(build_dir, "diffuse-quantize")
+            if not os.path.exists(quantizer):
+                print(f"FAIL: diffuse-quantize not found at {quantizer}")
+                sys.exit(1)
+            gguf_path = os.path.join(tmpdir, f"tiny-{args.quantize}.gguf")
+            result = subprocess.run(
+                [quantizer, f32_gguf_path, gguf_path, args.quantize],
+                capture_output=True, text=True, timeout=30,
+            )
+            print(result.stderr)
+            if result.returncode != 0:
+                print(f"FAIL: quantizer exited with code {result.returncode}")
+                sys.exit(1)
 
         # Run C++ test-forward with the GGUF file
         env = os.environ.copy()
@@ -118,6 +138,29 @@ def main():
         if result.returncode != 0:
             print(f"FAIL: test-forward exited with code {result.returncode}")
             sys.exit(1)
+
+        if args.device:
+            cache_binary = os.path.join(build_dir, "test-cache")
+            result = subprocess.run(
+                [cache_binary, gguf_path, args.device],
+                capture_output=True, text=True, env=env, timeout=30,
+            )
+            print("C++ test-cache output:")
+            print(result.stderr)
+            if result.returncode != 0:
+                print(f"FAIL: test-cache exited with code {result.returncode}")
+                sys.exit(1)
+
+            ar_binary = os.path.join(build_dir, "test-ar")
+            result = subprocess.run(
+                [ar_binary, gguf_path, args.device],
+                capture_output=True, text=True, env=env, timeout=30,
+            )
+            print("C++ test-ar output:")
+            print(result.stderr)
+            if result.returncode != 0:
+                print(f"FAIL: test-ar exited with code {result.returncode}")
+                sys.exit(1)
 
         if args.keep_gguf:
             output_path = os.path.abspath(args.keep_gguf)
