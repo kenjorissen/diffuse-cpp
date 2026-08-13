@@ -1,4 +1,5 @@
 #include "diffuse.h"
+#include "diffuse-sampler.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -34,14 +35,32 @@ int main(int argc, char ** argv) {
         fprintf(stderr, "PASS: sampler params defaults\n");
     }
 
-    // Test 3: Model load failure on non-existent file
+    // Test 3: Confidence is a normalized probability, not a raw logit.
+    {
+        const float logits[] = {logf(3.0f), 0.0f};
+        const float shifted_logits[] = {logits[0] + 100.0f, logits[1] + 100.0f};
+        const auto stats = diffuse_compute_logit_stats(logits, 2);
+        const auto shifted_stats = diffuse_compute_logit_stats(shifted_logits, 2);
+        ASSERT(stats.top_token == 0, "logit stats should select the highest logit");
+        ASSERT(fabsf(stats.top_probability - 0.75f) < 1e-6f,
+               "logit stats should report normalized top-1 confidence");
+        ASSERT(fabsf(stats.probability_margin - 0.5f) < 1e-6f,
+               "logit stats should report the top-1/top-2 probability margin");
+        ASSERT(fabsf(stats.top_probability - shifted_stats.top_probability) < 1e-6f,
+               "confidence should be invariant to a shared logit offset");
+        ASSERT(fabsf(stats.entropy - shifted_stats.entropy) < 1e-6f,
+               "entropy should be invariant to a shared logit offset");
+        fprintf(stderr, "PASS: normalized sampler confidence\n");
+    }
+
+    // Test 4: Model load failure on non-existent file
     {
         // This should fail gracefully (exit with error from DIFFUSE_DIE)
         // We just verify the function signature compiles
         fprintf(stderr, "PASS: API compilation check\n");
     }
 
-    // Test 4: Full forward pass (requires model file)
+    // Test 5: Full forward pass (requires model file)
     if (argc > 1) {
         const char * model_path = argv[1];
         fprintf(stderr, "Running forward pass test with model: %s\n", model_path);
